@@ -1,0 +1,13 @@
+# Ejecutables y resultados de pruebas
+/pass
+/boveda
+*.test
+/coverage.out
+
+# Archivos locales de la bóveda y documentos de importación
+vault.bin
+vault.key
+session.lock
+.vault-*
+DatosPersonales.txt
+Datos personales.txt
