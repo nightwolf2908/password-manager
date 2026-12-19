@@ -2,6 +2,8 @@
 
 Bóveda es un gestor local de contraseñas para la terminal de Linux, escrito en Go con tcell. Desbloquea la bóveda con tu PIN y usa el teclado para crear, consultar, editar y borrar entradas. Las contraseñas permanecen ocultas hasta que eliges mostrarlas.
 
+https://github.com/user-attachments/assets/3202538f-3ea5-46d2-9bf3-8f20cf4bc6f6
+
 ## Primeros pasos
 
 Con Go 1.24 o superior, ejecuta estos comandos desde la raíz del proyecto.
