@@ -1,31 +1,58 @@
 # Bóveda
 
-Gestor local de contraseñas para la terminal, escrito en Go con tcell. Requiere Go 1.24 o superior.
+Bóveda es un gestor local de contraseñas para la terminal de Linux, escrito en Go con tcell. Desbloquea la bóveda con tu PIN y usa el teclado para crear, consultar, editar y borrar entradas. Las contraseñas permanecen ocultas hasta que eliges mostrarlas.
 
-## Ejecutar en Arch Linux
+## Primeros pasos
 
-Desde el directorio del proyecto, descarga las dependencias y compila el ejecutable.
+Con Go 1.24 o superior, ejecuta estos comandos desde la raíz del proyecto.
 
 ```sh
-go mod tidy
-go build -o boveda .
-./boveda
+go build -o pass .
+./pass
 ```
 
-La primera vez, crea y confirma un PIN de al menos seis dígitos. En cada inicio, introduce el PIN para desbloquear la bóveda. Si tu bóveda ya tenía PIN, usa el mismo. Si se abría automáticamente, la aplicación conserva las entradas al configurar el nuevo PIN. Guarda el PIN en un lugar seguro, ya que lo necesitarás para recuperar las claves de una copia de seguridad.
+Al iniciar por primera vez, crea y confirma un PIN de al menos seis dígitos. En los siguientes inicios, usa ese PIN para abrir la bóveda.
 
-Después de desbloquearse, busca `~/Documentos/DatosPersonales.txt` y, como segunda ruta, `~/Documentos/DatosPersonales/Datos personales.txt`. Importa el primer archivo disponible como una nota llamada **Datos personales**, con el texto completo y sus saltos de línea. Si el nombre ya existe, añade un sufijo. Guarda la nota y la marca de importación juntas para evitar duplicados. Pulsa **Enter** sobre la nota y **m** para leerla.
+Para guardar tu primera contraseña, pulsa **n**, escribe un nombre y pulsa **Enter**. Introduce la contraseña y pulsa **Enter** de nuevo para guardarla.
 
-Las acciones aparecen a la izquierda y tus claves a la derecha. Pulsa **n** para crear una entrada, escribe su nombre y pulsa **Enter**. Escribe la contraseña y pulsa **Enter** para guardar. Con **↑** y **↓** eliges una clave y con **Enter** la abres. En el detalle, **m** muestra u oculta la contraseña, **e** permite reemplazarla, **b** inicia el borrado y **Esc** vuelve a la lista. Confirma el borrado con **s** o cancélalo con **Esc**. Desde la lista, **q** sale.
+## Controles
 
-## Almacenamiento
+| Pantalla | Tecla | Acción |
+| --- | --- | --- |
+| Lista | **↑** / **↓** | Seleccionar una entrada |
+| Lista | **Enter** | Abrir la entrada seleccionada |
+| Lista | **n** / **q** | Crear una entrada / salir |
+| Detalle | **m** | Mostrar u ocultar la contraseña |
+| Detalle | **e** | Editar la contraseña |
+| Detalle | **b** | Solicitar el borrado de la entrada |
+| Confirmación de borrado | **s** / **Esc** | Borrar / cancelar |
+| Detalle | **Esc** | Volver a la lista |
 
-La bóveda se guarda en `~/.local/share/boveda/vault.bin` o en `$XDG_DATA_HOME/boveda/vault.bin` si esa variable contiene una ruta absoluta. Para hacer una copia de seguridad, cierra la aplicación y copia **vault.bin**. Si aún usas el formato que se abría automáticamente, conserva también **vault.key** con las copias de ese formato.
+## Almacenamiento y copias de seguridad
 
-La aplicación cifra las entradas con AES-256-GCM. Deriva la llave del PIN mediante PBKDF2-HMAC-SHA256 con una sal aleatoria y 600 000 iteraciones. La importación deja el TXT original en su sitio.
+Bóveda cifra las entradas con AES-256-GCM. Para derivar la clave de cifrado a partir del PIN, utiliza PBKDF2-HMAC-SHA256 con una sal aleatoria y 600 000 iteraciones.
+
+Por defecto, el archivo cifrado se guarda en `~/.local/share/boveda/vault.bin`. Si `XDG_DATA_HOME` contiene una ruta absoluta, se guarda en `$XDG_DATA_HOME/boveda/vault.bin`.
+
+**Para hacer una copia de seguridad**, cierra la aplicación y copia `vault.bin`. Necesitarás el PIN para abrir la copia.
+
+### Bóvedas de versiones anteriores
+
+Si tu bóveda ya tenía PIN, usa el mismo. Si se abría automáticamente, al iniciar se te pedirá crear un PIN y se conservarán las entradas. Para las copias de seguridad de ese formato anterior, guarda juntos `vault.bin` y `vault.key`.
+
+## Importación de notas
+
+Después del desbloqueo, Bóveda busca el primer documento disponible en este orden.
+
+1. `~/Documentos/DatosPersonales.txt`
+2. `~/Documentos/DatosPersonales/Datos personales.txt`
+
+Lo guarda como **Datos personales**, conserva los saltos de línea y añade un sufijo si el nombre ya está ocupado. La importación se realiza una sola vez y el archivo de texto original permanece en su ubicación.
 
 ## Pruebas
 
 ```sh
 go test ./...
 ```
+
+La suite incluye pruebas de la bóveda y de la interfaz de terminal. GitHub Actions las ejecuta en Linux.
