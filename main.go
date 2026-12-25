@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"boveda/internal/vault"
 	"github.com/gdamore/tcell/v2"
@@ -36,7 +38,7 @@ func run() error {
 		filepath.Join(homeDir, "Documentos", "DatosPersonales", "Datos personales.txt"),
 	}}
 	if setup {
-		ui.page = createPIN
+		ui.page = createPassphrase
 	} else {
 		ui.page = login
 	}
@@ -50,6 +52,15 @@ func run() error {
 	defer term.Fini()
 	term.EnablePaste()
 	ui.term = term
+	ui.clip = newClipboard(term)
+	// Quit through the loop so the clipboard is cleared and the terminal restored.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGHUP, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		<-signals
+		term.PostEvent(tcell.NewEventInterrupt(quitRequest{}))
+	}()
 	ui.loop()
 	return nil
 }

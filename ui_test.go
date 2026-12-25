@@ -39,15 +39,15 @@ func TestLoginAndDeleteConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	ui := terminalUI{vault: v, page: createPIN}
+	ui := terminalUI{vault: v, page: createPassphrase}
 	submit := func(value string) { ui.input = []rune(value); ui.submit() }
-	submit("123456")
-	submit("123457")
-	if ui.page != createPIN {
-		t.Fatal("se aceptaron PIN distintos")
+	submit("frase correcta larga")
+	submit("frase equivocada larga")
+	if ui.page != createPassphrase {
+		t.Fatal("se aceptaron frases distintas")
 	}
-	submit("123456")
-	submit("123456")
+	submit("frase correcta larga")
+	submit("frase correcta larga")
 	if ui.page != home {
 		t.Fatal(ui.notice)
 	}
@@ -56,11 +56,11 @@ func TestLoginAndDeleteConfirmation(t *testing.T) {
 	}
 	v.Lock()
 	ui = terminalUI{vault: v, page: login}
-	submit("123457")
+	submit("frase equivocada larga")
 	if ui.page != login || len(ui.names) > 0 {
-		t.Fatal("acceso con PIN incorrecto")
+		t.Fatal("acceso con frase incorrecta")
 	}
-	submit("123456")
+	submit("frase correcta larga")
 	if ui.page != home || len(ui.names) != 1 {
 		t.Fatal(ui.notice)
 	}
@@ -75,5 +75,90 @@ func TestLoginAndDeleteConfirmation(t *testing.T) {
 	key(tcell.KeyRune, 's')
 	if ui.page != home || len(ui.names) != 0 {
 		t.Fatal("falló el borrado")
+	}
+}
+
+type fakeClipboard struct{ text string }
+
+func (c *fakeClipboard) copy(text string) error { c.text = text; return nil }
+func (c *fakeClipboard) clear(text string) error {
+	if c.text == text {
+		c.text = ""
+	}
+	return nil
+}
+
+func TestCopyGenerateAndChangePassphrase(t *testing.T) {
+	const first, second = "primera frase larga", "segunda frase larga"
+	v, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	if err := v.Setup(first); err != nil {
+		t.Fatal(err)
+	}
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	clip := &fakeClipboard{}
+	ui := terminalUI{term: screen, vault: v, clip: clip}
+	ui.showHome()
+	key := func(k tcell.Key, r rune) bool { return ui.key(tcell.NewEventKey(k, r, tcell.ModNone)) }
+	submit := func(value string) { ui.input = []rune(value); ui.submit() }
+
+	key(tcell.KeyRune, 'n')
+	submit("correo")
+	key(tcell.KeyCtrlG, 0)
+	key(tcell.KeyUp, 0)
+	if len(ui.input) != vault.DefaultGenerated+1 {
+		t.Fatalf("longitud generada: %d", len(ui.input))
+	}
+	want := string(ui.input)
+	key(tcell.KeyEnter, 0)
+	if got, _ := v.Get("correo"); got != want {
+		t.Fatal("no se guardó la contraseña generada")
+	}
+
+	key(tcell.KeyEnter, 0)
+	key(tcell.KeyRune, 'c')
+	stale := clipboardExpired(ui.copyID)
+	key(tcell.KeyRune, 'c')
+	ui.expireClipboard(stale)
+	if clip.text != want || ui.revealed {
+		t.Fatal("falló la copia o venció con el temporizador anterior")
+	}
+	ui.expireClipboard(clipboardExpired(ui.copyID))
+	if clip.text != "" {
+		t.Fatal("no se borró el portapapeles")
+	}
+	key(tcell.KeyRune, 'c')
+	clip.text = "otra cosa"
+	ui.clearClipboard()
+	if clip.text != "otra cosa" {
+		t.Fatal("se borró contenido ajeno")
+	}
+	key(tcell.KeyEscape, 0)
+
+	key(tcell.KeyRune, 'c')
+	submit(second)
+	if ui.page != currentPassphrase {
+		t.Fatal("se aceptó una frase actual incorrecta")
+	}
+	submit(first)
+	if key(tcell.KeyEscape, 0) || ui.page != home || ui.changing {
+		t.Fatal("cancelar el cambio no volvió a la lista")
+	}
+	key(tcell.KeyRune, 'c')
+	submit(first)
+	submit(second)
+	submit(second)
+	if ui.page != home {
+		t.Fatal(ui.notice)
+	}
+	if ok, err := v.Verify(second); err != nil || !ok {
+		t.Fatal("no cambió la frase", err)
 	}
 }

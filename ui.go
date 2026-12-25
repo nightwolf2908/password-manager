@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"boveda/internal/vault"
@@ -16,8 +17,9 @@ type page int
 
 const (
 	login page = iota
-	createPIN
-	confirmPIN
+	createPassphrase
+	confirmPassphrase
+	currentPassphrase
 	confirmDelete
 	home
 	detail
@@ -30,9 +32,14 @@ type terminalUI struct {
 	vault                  *vault.Vault
 	page                   page
 	revealed, editing      bool
+	changing, generated    bool
+	length                 int
+	clip                   clipboard
+	copied                 string
+	copyID                 int
 	name, notice           string
 	importPaths            []string
-	pendingPIN             []rune
+	pending                []rune
 	input                  []rune
 	cursor                 int
 	names                  []string
@@ -46,6 +53,7 @@ var (
 )
 
 func (u *terminalUI) loop() {
+	defer u.clearClipboard()
 	pasting := false
 	for {
 		if !pasting {
@@ -66,6 +74,13 @@ func (u *terminalUI) loop() {
 			if e.Key() == tcell.KeyCtrlC || u.key(e) {
 				return
 			}
+		case *tcell.EventInterrupt:
+			switch data := e.Data().(type) {
+			case quitRequest:
+				return
+			case clipboardExpired:
+				u.expireClipboard(data)
+			}
 		case nil:
 			return
 		}
@@ -73,10 +88,69 @@ func (u *terminalUI) loop() {
 }
 
 func (u *terminalUI) typing() bool {
-	return u.page == login || u.page == createPIN || u.page == confirmPIN || u.page == entryName || u.page == entryPassword
+	switch u.page {
+	case login, createPassphrase, confirmPassphrase, currentPassphrase, entryName, entryPassword:
+		return true
+	}
+	return false
+}
+
+// quitRequest and clipboardExpired reach the loop from other goroutines as
+// interrupt events, so only the loop touches the UI state.
+type quitRequest struct{}
+type clipboardExpired int
+
+func (u *terminalUI) copyValue() {
+	value, ok := u.vault.Get(u.name)
+	if !ok {
+		return
+	}
+	// Invalidate the previous timer, even if this copy fails.
+	u.copyID++
+	// Assume the clipboard may hold the value even if the tool reports an error.
+	u.copied = value
+	if err := u.clip.copy(value); err != nil {
+		u.clearClipboard()
+		u.notice = "No se pudo copiar: " + err.Error()
+		return
+	}
+	u.notice = fmt.Sprintf("Copiada. Se borrará en %d s.", int(clipboardTimeout.Seconds()))
+	id, term := clipboardExpired(u.copyID), u.term
+	time.AfterFunc(clipboardTimeout, func() { term.PostEvent(tcell.NewEventInterrupt(id)) })
+}
+
+func (u *terminalUI) expireClipboard(id clipboardExpired) {
+	if int(id) != u.copyID || u.copied == "" {
+		return
+	}
+	notice := "Portapapeles borrado."
+	if err := u.clearClipboard(); err != nil {
+		notice = "No se pudo borrar el portapapeles: " + err.Error()
+	}
+	if u.page == home || u.page == detail {
+		u.notice = notice
+	}
+}
+
+func (u *terminalUI) clearClipboard() error {
+	if u.copied == "" {
+		return nil
+	}
+	err := u.clip.clear(u.copied)
+	u.copied = ""
+	return err
+}
+
+func (u *terminalUI) generate(length int) {
+	u.resetInput()
+	u.length = min(vault.MaxGenerated, max(vault.MinGenerated, length))
+	u.input = []rune(vault.Generate(u.length))
+	u.cursor = len(u.input)
+	u.generated = true
 }
 
 func (u *terminalUI) insert(r rune) {
+	u.generated = false
 	u.input = slices.Insert(u.input, u.cursor, r)
 	u.cursor++
 }
@@ -86,6 +160,7 @@ func (u *terminalUI) resetInput() {
 	u.input = nil
 	u.cursor = 0
 	u.notice = ""
+	u.generated = false
 }
 
 func (u *terminalUI) afterLoad() {
@@ -98,6 +173,9 @@ func (u *terminalUI) afterLoad() {
 
 func (u *terminalUI) showHome() {
 	u.resetInput()
+	clear(u.pending)
+	u.pending = nil
+	u.changing = false
 	u.names = u.vault.Names()
 	u.selected = min(u.selected, max(0, len(u.names)-1))
 	u.page = home
@@ -110,21 +188,22 @@ func (u *terminalUI) key(e *tcell.EventKey) bool {
 	if u.typing() {
 		switch e.Key() {
 		case tcell.KeyEscape:
-			switch u.page {
-			case login, createPIN, confirmPIN:
-				clear(u.pendingPIN)
+			locked := u.page == login || (!u.changing && (u.page == createPassphrase || u.page == confirmPassphrase))
+			if locked {
+				clear(u.pending)
 				u.resetInput()
 				return true
-			default:
-				u.showHome()
 			}
+			u.showHome()
 		case tcell.KeyBackspace, tcell.KeyBackspace2:
 			if u.cursor > 0 {
+				u.generated = false
 				u.cursor--
 				u.input = slices.Delete(u.input, u.cursor, u.cursor+1)
 			}
 		case tcell.KeyDelete:
 			if u.cursor < len(u.input) {
+				u.generated = false
 				u.input = slices.Delete(u.input, u.cursor, u.cursor+1)
 			}
 		case tcell.KeyLeft:
@@ -135,6 +214,21 @@ func (u *terminalUI) key(e *tcell.EventKey) bool {
 			u.cursor = 0
 		case tcell.KeyEnd:
 			u.cursor = len(u.input)
+		case tcell.KeyCtrlG:
+			if u.page == entryPassword {
+				if u.length == 0 {
+					u.length = vault.DefaultGenerated
+				}
+				u.generate(u.length)
+			}
+		case tcell.KeyUp:
+			if u.generated {
+				u.generate(u.length + 1)
+			}
+		case tcell.KeyDown:
+			if u.generated {
+				u.generate(u.length - 1)
+			}
 		case tcell.KeyCtrlU:
 			u.resetInput()
 		case tcell.KeyEnter:
@@ -178,7 +272,10 @@ func (u *terminalUI) key(e *tcell.EventKey) bool {
 			case 'm':
 				u.revealed = !u.revealed
 				u.detailOffset = 0
+			case 'c':
+				u.copyValue()
 			case 'e':
+				u.notice = ""
 				u.page = entryPassword
 				u.editing = true
 				u.revealed = false
@@ -195,12 +292,17 @@ func (u *terminalUI) key(e *tcell.EventKey) bool {
 		if len(u.names) > 0 {
 			u.name = u.names[u.selected]
 			u.page = detail
+			u.notice = ""
 		}
 	case tcell.KeyRune:
 		switch e.Rune() {
 		case 'n':
 			u.editing = false
+			u.notice = ""
 			u.page = entryName
+		case 'c':
+			u.notice = ""
+			u.page = currentPassphrase
 		case 'q':
 			return true
 		}
@@ -213,25 +315,42 @@ func (u *terminalUI) submit() {
 	u.resetInput()
 	var err error
 	switch u.page {
-	case createPIN:
-		if !vault.ValidPIN(value) {
-			u.notice = "Usa al menos 6 dígitos."
+	case createPassphrase:
+		if !vault.ValidPassphrase(value) {
+			u.notice = fmt.Sprintf("Usa al menos %d caracteres.", vault.MinPassphrase)
 			return
 		}
-		u.pendingPIN = []rune(value)
-		u.page = confirmPIN
-	case confirmPIN:
-		matches := value == string(u.pendingPIN)
-		clear(u.pendingPIN)
-		u.pendingPIN = nil
-		u.page = createPIN
+		u.pending = []rune(value)
+		u.page = confirmPassphrase
+	case confirmPassphrase:
+		matches := value == string(u.pending)
+		clear(u.pending)
+		u.pending = nil
+		u.page = createPassphrase
 		if !matches {
-			u.notice = "Los PIN no coinciden. Vuelve a crearlo."
+			u.notice = "Las frases no coinciden. Vuelve a crearla."
 			return
+		}
+		if u.changing {
+			err = u.vault.ChangePassphrase(value)
+			if err == nil {
+				u.showHome()
+				u.notice = "Frase maestra cambiada."
+			}
+			break
 		}
 		err = u.vault.Setup(value)
 		if err == nil {
 			u.afterLoad()
+		}
+	case currentPassphrase:
+		var ok bool
+		ok, err = u.vault.Verify(value)
+		if err == nil && !ok {
+			u.notice = "Frase maestra incorrecta."
+		} else if ok {
+			u.changing = true
+			u.page = createPassphrase
 		}
 	case login:
 		err = u.vault.Unlock(value)
@@ -291,7 +410,7 @@ func (u *terminalUI) draw() {
 	u.term.HideCursor()
 	w, h := u.term.Size()
 	switch u.page {
-	case login, createPIN, confirmPIN, entryName, entryPassword:
+	case login, createPassphrase, confirmPassphrase, currentPassphrase, entryName, entryPassword:
 		u.drawPrompt(w, h)
 	case confirmDelete:
 		u.line(1, 1, w-2, "¿Borrar esta clave?", strong)
@@ -309,20 +428,33 @@ func (u *terminalUI) draw() {
 func (u *terminalUI) drawPrompt(w, h int) {
 	width := max(1, min(w-2, 48))
 	x, y := (w-width)/2, max(0, (h-7)/2)
-	title, help := "PIN de inicio de sesión", "Enter desbloquear · Esc salir"
+	title, help := "Frase maestra", "Enter desbloquear · Esc salir"
 	switch u.page {
-	case createPIN:
-		title = "Crea tu PIN (mínimo 6 dígitos)"
+	case createPassphrase:
+		title = fmt.Sprintf("Crea tu frase maestra (mínimo %d caracteres)", vault.MinPassphrase)
 		help = "Enter continuar · Esc salir"
-	case confirmPIN:
-		title = "Confirma tu PIN"
+		if u.changing {
+			title = fmt.Sprintf("Nueva frase maestra (mínimo %d)", vault.MinPassphrase)
+			help = "Enter continuar · Esc cancelar"
+		}
+	case confirmPassphrase:
+		title = "Confirma tu frase maestra"
 		help = "Enter guardar · Esc salir"
+		if u.changing {
+			help = "Enter guardar · Esc cancelar"
+		}
+	case currentPassphrase:
+		title = "Frase maestra actual"
+		help = "Enter continuar · Esc cancelar"
 	case entryName:
 		title = "Nombre de la clave"
 		help = "Enter continuar · Esc cancelar"
 	case entryPassword:
 		title = "Contraseña"
-		help = "Enter guardar · Esc cancelar"
+		help = "Enter guardar · ^G generar · Esc cancelar"
+		if u.generated {
+			help = fmt.Sprintf("%d caracteres · ↑↓ longitud · Enter guardar", u.length)
+		}
 		if u.editing {
 			title = "Nueva contraseña"
 		}
@@ -362,7 +494,7 @@ func (u *terminalUI) drawHome(w, h int) {
 	u.line(left, y, right-left-1, "›_ Bóveda", strong)
 	u.line(right, y, w-right, fmt.Sprintf("Mis claves · %d", len(u.names)), strong)
 	row := y + 2
-	actions := []string{"n  Nueva entrada", "q  Salir"}
+	actions := []string{"n  Nueva entrada", "c  Cambiar frase", "q  Salir"}
 	for i, text := range actions {
 		u.line(left, row+i, right-left-1, text, muted)
 	}
@@ -430,5 +562,8 @@ func (u *terminalUI) drawDetail(w, h int) {
 	} else {
 		u.line(x, 4, width, "••••••••", normal)
 	}
-	u.line(x, h-1, width, action+" · e editar · b borrar · Esc volver", muted)
+	if u.notice != "" {
+		u.line(x, h-2, width, u.notice, normal)
+	}
+	u.line(x, h-1, width, action+" · c copiar · e editar · b borrar · Esc volver", muted)
 }

@@ -23,7 +23,7 @@ func openTest(t *testing.T, dir string) *Vault {
 func TestLocalVaultAndImport(t *testing.T) {
 	dir := t.TempDir()
 	v := openTest(t, dir)
-	if err := v.Setup("012345"); err != nil {
+	if err := v.Setup("frase inicial larga"); err != nil {
 		t.Fatal(err)
 	}
 	if other, err := Open(dir); err == nil {
@@ -42,7 +42,7 @@ func TestLocalVaultAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Lock()
-	if err := v.Unlock("012345"); err != nil {
+	if err := v.Unlock("frase inicial larga"); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.ImportDocument(doc); err != nil {
@@ -69,7 +69,7 @@ func TestLocalVaultAndImport(t *testing.T) {
 	if err = os.WriteFile(v.path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = v.Unlock("012345"); err == nil {
+	if err = v.Unlock("frase inicial larga"); err == nil {
 		t.Fatal("alteración no detectada")
 	}
 }
@@ -99,7 +99,7 @@ func TestLegacyMigration(t *testing.T) {
 	}
 	unchanged, err := os.ReadFile(v.path)
 	if err != nil || !bytes.Equal(data, unchanged) {
-		t.Fatal("cambio tras PIN incorrecto")
+		t.Fatal("cambio tras frase incorrecta")
 	}
 	if err = v.Unlock("0123"); err != nil {
 		t.Fatal(err)
@@ -127,35 +127,35 @@ func TestLocalMigrationAndDeletion(t *testing.T) {
 	if err = os.WriteFile(v.path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = v.Setup("123456"); err == nil {
+	if err = v.Setup("frase correcta larga"); err == nil {
 		t.Fatal("migración sin llave")
 	}
 	if err = os.WriteFile(filepath.Join(dir, "vault.key"), key, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = v.Setup("123456"); err != nil {
+	if err = v.Setup("frase correcta larga"); err != nil {
 		t.Fatal(err)
 	}
 	if !v.imported {
 		t.Fatal("se perdió la marca de importación")
 	}
 	v.Lock()
-	if err = v.Setup("654321"); err == nil {
-		t.Fatal("se reemplazó el PIN")
+	if err = v.Setup("frase equivocada larga"); err == nil {
+		t.Fatal("se reemplazó la frase")
 	}
-	if err = v.Unlock("654321"); !errors.Is(err, ErrUnlock) {
+	if err = v.Unlock("frase equivocada larga"); !errors.Is(err, ErrUnlock) {
 		t.Fatal(err)
 	}
 	if err = v.Delete("correo"); err == nil {
-		t.Fatal("borrado sin PIN")
+		t.Fatal("borrado sin desbloquear")
 	}
-	if err = v.Unlock("123456"); err != nil {
+	if err = v.Unlock("frase correcta larga"); err != nil {
 		t.Fatal(err)
 	}
 	if err = v.Delete("correo"); err != nil {
 		t.Fatal(err)
 	}
-	if err = v.Unlock("123456"); err != nil {
+	if err = v.Unlock("frase correcta larga"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := v.Get("correo"); ok {
@@ -163,5 +163,69 @@ func TestLocalMigrationAndDeletion(t *testing.T) {
 	}
 	if val, _ := v.Get("otra"); val != "clave" {
 		t.Fatal("se perdió otra entrada")
+	}
+}
+
+func TestChangePassphrase(t *testing.T) {
+	const first, second = "primera frase larga", "segunda frase larga"
+	dir := t.TempDir()
+	v := openTest(t, dir)
+	for _, bad := range []string{"123456", "ñññññññ", "            "} {
+		if v.Setup(bad) == nil {
+			t.Fatalf("se aceptó %q", bad)
+		}
+	}
+	if v.ChangePassphrase(second) == nil {
+		t.Fatal("cambio con la bóveda bloqueada")
+	}
+	if err := v.Setup(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Put("correo", "valor"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := v.Verify(second); err != nil || ok {
+		t.Fatal("se verificó una frase incorrecta", err)
+	}
+	if ok, err := v.Verify(first); err != nil || !ok {
+		t.Fatal("no se verificó la frase correcta", err)
+	}
+
+	// A failed save must leave both the file and the session on the old key.
+	path := v.path
+	v.path = filepath.Join(dir, "no existe", "vault.bin")
+	if v.ChangePassphrase(second) == nil {
+		t.Fatal("no se informó el fallo al guardar")
+	}
+	v.path = path
+	if ok, _ := v.Verify(first); !ok {
+		t.Fatal("no se restauró la llave")
+	}
+
+	if err := v.ChangePassphrase(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Unlock(first); !errors.Is(err, ErrUnlock) {
+		t.Fatal("la frase anterior sigue funcionando", err)
+	}
+	if err := v.Unlock(second); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := v.Get("correo"); s != "valor" {
+		t.Fatal("se perdió una entrada")
+	}
+}
+
+func TestGenerate(t *testing.T) {
+	seen := map[string]bool{}
+	for range 500 {
+		s := Generate(MinGenerated)
+		if len(s) != MinGenerated || !hasEveryClass(s) || seen[s] {
+			t.Fatalf("contraseña inválida o repetida: %q", s)
+		}
+		seen[s] = true
+	}
+	if len(Generate(1)) != MinGenerated || len(Generate(1000)) != MaxGenerated {
+		t.Fatal("longitud fuera de rango")
 	}
 }

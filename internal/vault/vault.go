@@ -8,6 +8,7 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +30,12 @@ const nonceSize = 12
 const rounds = 600000
 const maxFile = 16 << 20
 
-var ErrUnlock = errors.New("PIN incorrecto o bóveda dañada")
+// MinPassphrase applies to new passphrases; Unlock accepts any existing one.
+const MinPassphrase = 12
+
+var errPassphrase = fmt.Errorf("usa al menos %d caracteres", MinPassphrase)
+
+var ErrUnlock = errors.New("frase maestra incorrecta o bóveda dañada")
 
 type Vault struct {
 	path     string
@@ -105,7 +111,7 @@ func decrypt(data, key []byte, start int) ([]byte, error) {
 	return gcm.Open(nil, data[start:start+nonceSize], data[start+nonceSize:], data[:start])
 }
 
-// setupData distinguishes new and local-key vaults from PIN-protected vaults.
+// setupData distinguishes new and local-key vaults from passphrase-protected vaults.
 func (v *Vault) setupData() (data []byte, setup bool, err error) {
 	data, err = v.read()
 	if errors.Is(err, os.ErrNotExist) {
@@ -131,20 +137,67 @@ func (v *Vault) NeedsSetup() (bool, error) {
 	return setup, err
 }
 
-func ValidPIN(pin string) bool {
-	return len(pin) >= 6 && strings.Trim(pin, "0123456789") == ""
+func ValidPassphrase(passphrase string) bool {
+	return utf8.RuneCountInString(strings.TrimSpace(passphrase)) >= MinPassphrase
 }
 
-func (v *Vault) Setup(pin string) error {
-	if !ValidPIN(pin) {
-		return errors.New("usa al menos 6 dígitos")
+func deriveKey(passphrase string, salt []byte) ([]byte, error) {
+	return pbkdf2.Key(sha256.New, passphrase, salt, rounds, 32)
+}
+
+func newKey(passphrase string) (salt, key []byte, err error) {
+	salt = make([]byte, saltSize)
+	rand.Read(salt)
+	key, err = deriveKey(passphrase, salt)
+	return salt, key, err
+}
+
+// Verify reports whether passphrase is the one protecting the unlocked vault.
+func (v *Vault) Verify(passphrase string) (bool, error) {
+	if v.entries == nil {
+		return false, errors.New("bóveda bloqueada")
+	}
+	key, err := deriveKey(passphrase, v.salt)
+	if err != nil {
+		return false, err
+	}
+	defer clear(key)
+	return subtle.ConstantTimeCompare(key, v.key) == 1, nil
+}
+
+// ChangePassphrase re-encrypts the unlocked vault with a new salt and key.
+func (v *Vault) ChangePassphrase(passphrase string) error {
+	if v.entries == nil {
+		return errors.New("bóveda bloqueada")
+	}
+	if !ValidPassphrase(passphrase) {
+		return errPassphrase
+	}
+	salt, key, err := newKey(passphrase)
+	if err != nil {
+		return err
+	}
+	oldSalt, oldKey := v.salt, v.key
+	v.salt, v.key = salt, key
+	if err := v.save(); err != nil {
+		v.salt, v.key = oldSalt, oldKey
+		clear(key)
+		return err
+	}
+	clear(oldKey)
+	return nil
+}
+
+func (v *Vault) Setup(passphrase string) error {
+	if !ValidPassphrase(passphrase) {
+		return errPassphrase
 	}
 	data, setup, err := v.setupData()
 	if err != nil {
 		return err
 	}
 	if !setup {
-		return errors.New("ya hay un PIN configurado")
+		return errors.New("ya hay una frase maestra configurada")
 	}
 	state := contents{Entries: map[string]string{}}
 	if data != nil {
@@ -165,9 +218,7 @@ func (v *Vault) Setup(pin string) error {
 			return errors.New("bóveda dañada")
 		}
 	}
-	salt := make([]byte, saltSize)
-	rand.Read(salt)
-	key, err := pbkdf2.Key(sha256.New, pin, salt, rounds, 32)
+	salt, key, err := newKey(passphrase)
 	if err != nil {
 		return err
 	}
@@ -178,7 +229,7 @@ func (v *Vault) Setup(pin string) error {
 	return err
 }
 
-func (v *Vault) Unlock(pin string) error {
+func (v *Vault) Unlock(passphrase string) error {
 	v.Lock()
 	data, err := v.read()
 	if err != nil {
@@ -190,7 +241,7 @@ func (v *Vault) Unlock(pin string) error {
 		return ErrUnlock
 	}
 	salt := data[len(header):start]
-	key, err := pbkdf2.Key(sha256.New, pin, salt, rounds, 32)
+	key, err := deriveKey(passphrase, salt)
 	if err != nil {
 		return err
 	}
