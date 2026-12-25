@@ -1,70 +1,91 @@
-# Bóveda
+# TermVault
 
-Bóveda es un gestor local de contraseñas para la terminal de Linux, escrito en Go con tcell. Desbloquea la bóveda con tu frase maestra y usa el teclado para crear, consultar, editar y borrar entradas. Las contraseñas permanecen ocultas hasta que eliges mostrarlas.
+TermVault is a local password manager for the Linux terminal, written in Go with tcell. Unlock the vault with your master passphrase and use the keyboard to create, view, edit, and delete entries. Each entry can hold a username, password, URL, and notes. Passwords and notes stay hidden until you choose to show them.
 
 https://github.com/user-attachments/assets/3202538f-3ea5-46d2-9bf3-8f20cf4bc6f6
 
-## Primeros pasos
+## Getting started
 
-Con Go 1.24 o superior, ejecuta estos comandos desde la raíz del proyecto.
+With Go 1.24 or later, run these commands from the project root.
 
 ```sh
 go build -o pass .
 ./pass
 ```
 
-Al iniciar por primera vez, crea y confirma una frase maestra de al menos 12 caracteres. Lo mejor es usar varias palabras elegidas al azar. En los siguientes inicios, usa esa frase para abrir la bóveda. **Si la olvidas, no hay forma de recuperar las entradas.**
+The first time you start it, create and confirm a master passphrase of at least 12 characters. Several randomly chosen words work best. Use that passphrase to open the vault from then on. **If you forget it, the entries cannot be recovered.**
 
-Para guardar tu primera contraseña, pulsa **n**, escribe un nombre y pulsa **Enter**. Introduce la contraseña, o pulsa **Ctrl+G** para generar una, y pulsa **Enter** de nuevo para guardarla.
+To save your first password, press **n** and fill in the fields you need. Use **Tab** to move between them and, in the password field, **Ctrl+G** to generate one. Save with **Ctrl+S**.
 
-## Controles
+## Controls
 
-| Pantalla | Tecla | Acción |
+| Screen | Key | Action |
 | --- | --- | --- |
-| Lista | **↑** / **↓** | Seleccionar una entrada |
-| Lista | **Enter** | Abrir la entrada seleccionada |
-| Lista | **n** / **q** | Crear una entrada / salir |
-| Lista | **c** | Cambiar la frase maestra |
-| Contraseña | **Ctrl+G** | Generar una contraseña aleatoria |
-| Contraseña generada | **↑** / **↓** | Cambiar la longitud (de 8 a 64) y generar otra |
-| Detalle | **c** | Copiar la contraseña |
-| Detalle | **m** | Mostrar u ocultar la contraseña |
-| Detalle | **e** | Editar la contraseña |
-| Detalle | **b** | Solicitar el borrado de la entrada |
-| Confirmación de borrado | **s** / **Esc** | Borrar / cancelar |
-| Detalle | **Esc** | Volver a la lista |
+| List | **↑** / **↓** | Select an entry |
+| List | **Enter** | Open the selected entry |
+| List | **/** | Search by name, username, or URL, ignoring case and accents |
+| List | **n** / **q** | Create an entry / quit |
+| List | **i** | Import a CSV from Chrome |
+| List | **c** | Change the master passphrase |
+| List and details | **l** | Lock the vault |
+| Details | **c** / **u** | Copy the password / username |
+| Details | **s** | Show or hide the password and notes |
+| Details | **e** / **d** | Edit / ask to delete the entry |
+| Details | **Esc** | Return to the list |
+| Editor | **Tab** / **Shift+Tab** | Next / previous field |
+| Editor | **Ctrl+S** / **Esc** | Save / cancel |
+| Editor, password | **Ctrl+R** | Show or hide the password |
+| Editor, password | **Ctrl+G** | Generate a random password |
+| Editor, generated password | **↑** / **↓** | Change the length (8 to 64) and generate another |
+| Delete confirmation | **y** / **Esc** | Delete / cancel |
 
-## Portapapeles
+## Automatic lock
 
-La contraseña copiada se borra del portapapeles a los 30 segundos o al salir de Bóveda, salvo que ya hayas copiado otra cosa.
+After 5 minutes without a key press, TermVault locks and asks for the master passphrase again. Unsaved changes are discarded.
 
-En Wayland se usa `wl-clipboard`, y en X11, `xclip`. Si no están instalados, Bóveda le pide a la terminal que haga la copia (OSC 52). No todas las terminales lo admiten, y en ese caso el borrado no comprueba si copiaste otra cosa.
+## Clipboard
 
-## Almacenamiento y copias de seguridad
+A copied username or password is cleared from the clipboard after 30 seconds or when you quit TermVault, unless you have copied something else since.
 
-Bóveda cifra las entradas con AES-256-GCM. Para derivar la clave de cifrado a partir de la frase maestra, utiliza PBKDF2-HMAC-SHA256 con una sal aleatoria y 600 000 iteraciones.
+TermVault uses `wl-clipboard` on Wayland and `xclip` on X11. If they are not installed, it asks the terminal to do the copying (OSC 52). Not every terminal supports this, and in that case clearing does not check whether you copied something else.
 
-Por defecto, el archivo cifrado se guarda en `~/.local/share/boveda/vault.bin`. Si `XDG_DATA_HOME` contiene una ruta absoluta, se guarda en `$XDG_DATA_HOME/boveda/vault.bin`.
+## Storage and backups
 
-**Para hacer una copia de seguridad**, cierra la aplicación y copia `vault.bin`. Necesitarás la frase maestra que usabas al hacer la copia: cambiarla después no modifica las copias anteriores.
+TermVault encrypts entries with AES-256-GCM. It derives the encryption key from the master passphrase using Argon2id with a random salt, 256 MiB of memory, 3 iterations, and 4 threads.
 
-### Bóvedas de versiones anteriores
+By default, the encrypted file is stored at `~/.local/share/termvault/vault.bin`. If `XDG_DATA_HOME` is an absolute path, it is stored at `$XDG_DATA_HOME/termvault/vault.bin`.
 
-Si tu bóveda ya tenía PIN, escríbelo como frase maestra y cámbialo desde la lista con **c**. Si se abría automáticamente, al iniciar se te pedirá crear una frase maestra y se conservarán las entradas. Para las copias de seguridad de ese formato anterior, guarda juntos `vault.bin` y `vault.key`.
+**To make a backup**, close the application and copy `vault.bin`. To open the copy you will need the master passphrase in use when you made it: changing it later does not affect earlier backups.
 
-## Importación de notas
+### Vaults from earlier versions
 
-Después del desbloqueo, Bóveda busca el primer documento disponible en este orden.
+TermVault was previously called Bóveda. On startup, it moves the old `boveda` data directory to `termvault` if the new one does not exist.
+
+Older vaults are converted to the current format when opened. Single-line values become passwords, and multi-line values become notes. Older versions of the application cannot open the new format.
+
+If your vault had a PIN, enter it as the master passphrase and then change it from the list with **c**. If it opened automatically, you will be asked to create a master passphrase and your entries will be kept. For backups in that older format, keep `vault.bin` and `vault.key` together.
+
+## Importing passwords from Chrome
+
+1. In Chrome, open `chrome://password-manager/settings` and export your passwords to a CSV file.
+2. In the TermVault list, press **i**, type the path to the file, and press **Enter**.
+3. Delete the CSV: it contains all your passwords unencrypted.
+
+Existing entries are not modified, and rows identical to a saved entry are skipped. If a site has several accounts, the username is added to the name. If the file has errors, nothing is imported.
+
+## Importing notes
+
+After unlocking, TermVault looks for the first available document in this order.
 
 1. `~/Documentos/DatosPersonales.txt`
 2. `~/Documentos/DatosPersonales/Datos personales.txt`
 
-Lo guarda como **Datos personales**, conserva los saltos de línea y añade un sufijo si el nombre ya está ocupado. La importación se realiza una sola vez y el archivo de texto original permanece en su ubicación.
+It saves the content in the notes of an entry called **Personal data**, keeps the line breaks, and adds a suffix if the name is taken. The import happens only once, and the original text file stays where it is.
 
-## Pruebas
+## Tests
 
 ```sh
 go test ./...
 ```
 
-La suite incluye pruebas de la bóveda y de la interfaz de terminal. GitHub Actions las ejecuta en Linux.
+The suite covers the vault and the terminal interface. GitHub Actions runs it on Linux, except when only the README changes.
