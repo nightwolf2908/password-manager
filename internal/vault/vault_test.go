@@ -21,7 +21,7 @@ func openTest(t *testing.T, dir string) *Vault {
 	return v
 }
 
-func TestLocalVaultAndImport(t *testing.T) {
+func TestVaultFile(t *testing.T) {
 	dir := t.TempDir()
 	v := openTest(t, dir)
 	if err := v.Setup("initial long passphrase"); err != nil {
@@ -31,35 +31,21 @@ func TestLocalVaultAndImport(t *testing.T) {
 		other.Close()
 		t.Fatal("two sessions")
 	}
-	if err := v.Put("", "Personal data", Entry{Password: "previous"}); err != nil {
+	const body = "line one\r\n\n  line two\twith spaces\n"
+	if err := v.Put("", "document", Entry{Notes: body}); err != nil {
 		t.Fatal(err)
 	}
-	doc := filepath.Join(dir, "test.txt")
-	const body = "line one\r\n\n  line twó\twith spaces\n"
-	if err := os.WriteFile(doc, []byte(body), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := v.ImportDocument(doc); err != nil {
-		t.Fatal(err)
-	}
-	v.Lock()
 	if err := v.Unlock("initial long passphrase"); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.ImportDocument(doc); err != nil {
-		t.Fatal(err)
-	}
-	if len(v.Search("")) != 2 {
-		t.Fatal("duplicate import")
-	}
-	if s, _ := v.Get("Personal data (2)"); s.Notes != body {
-		t.Fatal("incomplete import")
+	if e, _ := v.Get("document"); e.Notes != body {
+		t.Fatal("notes not preserved")
 	}
 	data, err := os.ReadFile(v.path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(data, []byte("ne tw")) {
+	if bytes.Contains(data, []byte("line two")) {
 		t.Fatal("plaintext on disk")
 	}
 	info, err := os.Stat(v.path)
@@ -122,9 +108,6 @@ func testMigration(t *testing.T, version, payload string) {
 	if e, _ := v.Get("doc"); e != (Entry{Notes: "one\r\ntwo"}) {
 		t.Fatalf("document migrated wrongly: %+v", e)
 	}
-	if v.imported != (version == pbkdf2Header) {
-		t.Fatal("lost the import flag")
-	}
 	if data, _ := os.ReadFile(v.path); !bytes.HasPrefix(data, []byte(header)) {
 		t.Fatal("format not upgraded")
 	}
@@ -152,9 +135,6 @@ func TestLocalMigrationAndDeletion(t *testing.T) {
 	}
 	if err = v.Setup("correct long passphrase"); err != nil {
 		t.Fatal(err)
-	}
-	if !v.imported {
-		t.Fatal("lost the import flag")
 	}
 	v.Lock()
 	if err = v.Setup("wrong long passphrase"); err == nil {

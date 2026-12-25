@@ -42,7 +42,6 @@ type terminalUI struct {
 	copied                 string
 	copyID                 int
 	name, notice           string
-	importPaths            []string
 	pending                []rune
 	input, query           field
 	names                  []string
@@ -234,14 +233,6 @@ func (u *terminalUI) openDetail(name string) {
 	u.detailOffset = 0
 }
 
-func (u *terminalUI) afterLoad() {
-	err := u.vault.ImportDocument(u.importPaths...)
-	u.showHome()
-	if err != nil {
-		u.notice = "Import failed: " + err.Error()
-	}
-}
-
 func (u *terminalUI) showHome() {
 	u.resetInput()
 	clear(u.pending)
@@ -396,7 +387,7 @@ func (u *terminalUI) submit() {
 		}
 		err = u.vault.Setup(value)
 		if err == nil {
-			u.afterLoad()
+			u.showHome()
 		}
 	case currentPassphrase:
 		var ok bool
@@ -410,7 +401,7 @@ func (u *terminalUI) submit() {
 	case login:
 		err = u.vault.Unlock(value)
 		if err == nil {
-			u.afterLoad()
+			u.showHome()
 		}
 	case importCSV:
 		added, skipped, importErr := u.vault.ImportCSV(expandPath(value))

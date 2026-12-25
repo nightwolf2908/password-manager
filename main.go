@@ -31,18 +31,11 @@ func run() error {
 		return err
 	}
 	defer v.Close()
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
 	setup, err := v.NeedsSetup()
 	if err != nil {
 		return err
 	}
-	ui := terminalUI{vault: v, importPaths: []string{
-		filepath.Join(homeDir, "Documentos", "DatosPersonales.txt"),
-		filepath.Join(homeDir, "Documentos", "DatosPersonales", "Datos personales.txt"),
-	}}
+	ui := terminalUI{vault: v}
 	if setup {
 		ui.page = createPassphrase
 	} else {

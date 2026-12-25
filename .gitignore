@@ -4,10 +4,8 @@
 *.test
 /coverage.out
 
-# Local vault files and import documents
+# Local vault files
 vault.bin
 vault.key
 session.lock
 .vault-*
-DatosPersonales.txt
-Datos personales.txt

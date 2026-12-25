@@ -13,7 +13,7 @@ go test ./internal/vault -run TestLegacyMigration   # a single test
 go vet ./...
 ```
 
-`./pass` opens the real vault at `~/.local/share/termvault` and may import personal documents from `~/Documentos`. For manual runs, isolate both:
+`./pass` opens the real vault at `~/.local/share/termvault`. For manual runs, use a temporary one:
 
 ```sh
 HOME=$(mktemp -d) XDG_DATA_HOME= ./pass
@@ -39,7 +39,6 @@ HOME=$(mktemp -d) XDG_DATA_HOME= ./pass
 - **Mutations** of entries go through `change`, which edits a copy of the map and keeps it only if `save()` succeeds. `Put(old, name, entry)` creates, edits, and renames, and never overwrites another entry. `save()` re-encrypts everything with a new nonce, then writes a synced temp file and renames it. Files are capped at 16 MiB.
 - **CSV import** is one `change`, so it is all or nothing. It skips rows identical to a stored entry and never modifies existing ones.
 - **Lifecycle:** `Open` takes an exclusive `flock` on `session.lock`, so only one process can use a vault. `Lock` wipes the key and entries but keeps the file lock; `Close` releases both.
-- **Document import** runs after each unlock or setup but succeeds only once: the `Imported` flag is saved in the same write as the imported entry. The source file is never modified.
 
 ### UI
 

@@ -56,12 +56,11 @@ type Entry struct {
 }
 
 type Vault struct {
-	path     string
-	lock     *os.File
-	salt     []byte
-	key      []byte
-	imported bool
-	entries  map[string]Entry
+	path    string
+	lock    *os.File
+	salt    []byte
+	key     []byte
+	entries map[string]Entry
 }
 
 func Open(dir string) (*Vault, error) {
@@ -90,7 +89,6 @@ func (v *Vault) Lock() {
 	v.salt = nil
 	v.key = nil
 	v.entries = nil
-	v.imported = false
 }
 
 func aead(key []byte) (cipher.AEAD, error) {
@@ -102,19 +100,17 @@ func aead(key []byte) (cipher.AEAD, error) {
 }
 
 type contents struct {
-	Entries  map[string]Entry
-	Imported bool
+	Entries map[string]Entry
 }
 
 // oldContents is the payload of BOVEDA02 and BOVEDA03.
 type oldContents struct {
-	Entries  map[string]string
-	Imported bool
+	Entries map[string]string
 }
 
 // upgrade turns single values into entries. Multi-line values were documents, not passwords.
 func (o oldContents) upgrade() contents {
-	state := contents{Entries: make(map[string]Entry, len(o.Entries)), Imported: o.Imported}
+	state := contents{Entries: make(map[string]Entry, len(o.Entries))}
 	for name, value := range o.Entries {
 		if strings.ContainsAny(value, "\r\n") {
 			state.Entries[name] = Entry{Notes: value}
@@ -252,7 +248,7 @@ func (v *Vault) Setup(passphrase string) error {
 		state = old.upgrade()
 	}
 	salt, key := newKey(passphrase)
-	v.salt, v.key, v.entries, v.imported = salt, key, state.Entries, state.Imported
+	v.salt, v.key, v.entries = salt, key, state.Entries
 	if err = v.save(); err != nil {
 		v.Lock()
 	}
@@ -310,7 +306,7 @@ func (v *Vault) Unlock(passphrase string) error {
 		clear(key)
 		salt, key = newKey(passphrase)
 	}
-	v.salt, v.key, v.entries, v.imported = salt, key, state.Entries, state.Imported
+	v.salt, v.key, v.entries = salt, key, state.Entries
 	if version != header {
 		if err = v.save(); err != nil {
 			v.Lock()
@@ -332,44 +328,6 @@ func (v *Vault) change(edit func(entries map[string]Entry) error) error {
 	v.entries = updated
 	if err := v.save(); err != nil {
 		v.entries = old
-		return err
-	}
-	return nil
-}
-
-// ImportDocument saves the full UTF-8 document as notes, and the completion flag together.
-func (v *Vault) ImportDocument(paths ...string) error {
-	if v.imported {
-		return nil
-	}
-	if v.entries == nil {
-		return errors.New("unlock the vault before importing")
-	}
-	for _, path := range paths {
-		f, err := os.Open(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
-		f.Close()
-		if err != nil {
-			return err
-		}
-		defer clear(data)
-		if len(data) > maxFile || !utf8.Valid(data) {
-			return errors.New("the document is too large or not valid UTF-8")
-		}
-		v.imported = true
-		err = v.change(func(entries map[string]Entry) error {
-			entries[freeName(entries, "Personal data")] = Entry{Notes: string(data)}
-			return nil
-		})
-		if err != nil {
-			v.imported = false
-		}
 		return err
 	}
 	return nil
@@ -423,7 +381,7 @@ func (v *Vault) Delete(name string) error {
 }
 
 func (v *Vault) save() error {
-	plain, err := json.Marshal(contents{v.entries, v.imported})
+	plain, err := json.Marshal(contents{v.entries})
 	if err != nil {
 		return err
 	}
