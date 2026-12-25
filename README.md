@@ -73,15 +73,6 @@ If your vault had a PIN, enter it as the master passphrase and then change it fr
 
 Existing entries are not modified, and rows identical to a saved entry are skipped. If a site has several accounts, the username is added to the name. If the file has errors, nothing is imported.
 
-## Importing notes
-
-After unlocking, TermVault looks for the first available document in this order.
-
-1. `~/Documentos/DatosPersonales.txt`
-2. `~/Documentos/DatosPersonales/Datos personales.txt`
-
-It saves the content in the notes of an entry called **Personal data**, keeps the line breaks, and adds a suffix if the name is taken. The import happens only once, and the original text file stays where it is.
-
 ## Tests
 
 ```sh
@@ -89,3 +80,7 @@ go test ./...
 ```
 
 The suite covers the vault and the terminal interface. GitHub Actions runs it on Linux, except when only the README changes.
+
+## License
+
+[MIT](LICENSE)
