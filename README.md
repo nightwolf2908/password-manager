@@ -6,7 +6,7 @@ https://github.com/user-attachments/assets/f2174249-28d2-4b6e-9b6b-aa133685a64c
 
 ## Getting started
 
-With Go 1.24 or later, run these commands from the project root.
+With Go 1.26 or later, run these commands from the project root.
 
 ```sh
 go build -o pass .

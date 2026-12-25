@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-TermVault is a local terminal password manager for Linux, written in Go (1.24+) with tcell. Everything in the repository is in English, including UI text and error messages.
+TermVault is a local terminal password manager for Linux, written in Go (1.26+) with tcell. Everything in the repository is in English, including UI text and error messages.
 
 ## Commands
 
