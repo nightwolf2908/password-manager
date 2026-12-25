@@ -1,14 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
-	"boveda/internal/vault"
 	"github.com/gdamore/tcell/v2"
+	"termvault/internal/vault"
 )
 
 func run() error {
@@ -20,7 +22,11 @@ func run() error {
 		}
 		base = filepath.Join(home, ".local", "share")
 	}
-	v, err := vault.Open(filepath.Join(base, "boveda"))
+	dir := filepath.Join(base, "termvault")
+	if err := moveOldData(filepath.Join(base, "boveda"), dir); err != nil {
+		return err
+	}
+	v, err := vault.Open(dir)
 	if err != nil {
 		return err
 	}
@@ -61,13 +67,37 @@ func run() error {
 		<-signals
 		term.PostEvent(tcell.NewEventInterrupt(quitRequest{}))
 	}()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	go func() {
+		for range ticker.C {
+			term.PostEvent(tcell.NewEventInterrupt(idleCheck{}))
+		}
+	}()
 	ui.loop()
 	return nil
 }
 
+// moveOldData adopts the directory used before the project was renamed. Opening
+// the old vault first makes sure no other process is using it.
+func moveOldData(old, dir string) error {
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	v, err := vault.Open(old)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	return os.Rename(old, dir)
+}
+
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "Bóveda:", err)
+		fmt.Fprintln(os.Stderr, "TermVault:", err)
 		os.Exit(1)
 	}
 }

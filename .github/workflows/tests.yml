@@ -1,4 +1,4 @@
-name: Pruebas de Go
+name: Go tests
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  pruebas:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

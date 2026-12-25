@@ -13,29 +13,47 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/crypto/argon2"
 )
 
+// Headers are on-disk identifiers from the original project name. Never rename them.
 const legacyHeader = "BOVEDA01"
 const localHeader = "BOVEDA02"
-const header = "BOVEDA03"
+const pbkdf2Header = "BOVEDA03"
+const header = "BOVEDA04"
 const saltSize = 16
 const nonceSize = 12
-const rounds = 600000
+const rounds = 600000 // PBKDF2, formats before BOVEDA04.
+// Argon2id parameters belong to the BOVEDA04 format: changing them needs a new header.
+const argonTime = 3
+const argonMemory = 256 << 10 // KiB
+const argonThreads = 4
 const maxFile = 16 << 20
 
 // MinPassphrase applies to new passphrases; Unlock accepts any existing one.
 const MinPassphrase = 12
 
-var errPassphrase = fmt.Errorf("usa al menos %d caracteres", MinPassphrase)
+var errPassphrase = fmt.Errorf("use at least %d characters", MinPassphrase)
 
-var ErrUnlock = errors.New("frase maestra incorrecta o bóveda dañada")
+var ErrUnlock = errors.New("wrong master passphrase or damaged vault")
+
+var errLocked = errors.New("the vault is locked")
+
+// Entry is everything stored under one name.
+type Entry struct {
+	Username string
+	Password string
+	URL      string
+	Notes    string
+}
 
 type Vault struct {
 	path     string
@@ -43,7 +61,7 @@ type Vault struct {
 	salt     []byte
 	key      []byte
 	imported bool
-	entries  map[string]string
+	entries  map[string]Entry
 }
 
 func Open(dir string) (*Vault, error) {
@@ -57,14 +75,15 @@ func Open(dir string) (*Vault, error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("la bóveda ya está abierta en otra terminal")
+			return nil, errors.New("the vault is already open in another terminal")
 		}
 		return nil, err
 	}
 	return &Vault{path: filepath.Join(dir, "vault.bin"), lock: f}, nil
 }
 
-func (v *Vault) Close() { v.Lock(); v.lock.Close() }
+func (v *Vault) Close()         { v.Lock(); v.lock.Close() }
+func (v *Vault) Unlocked() bool { return v.entries != nil }
 func (v *Vault) Lock() {
 	clear(v.key)
 	clear(v.entries)
@@ -83,8 +102,27 @@ func aead(key []byte) (cipher.AEAD, error) {
 }
 
 type contents struct {
+	Entries  map[string]Entry
+	Imported bool
+}
+
+// oldContents is the payload of BOVEDA02 and BOVEDA03.
+type oldContents struct {
 	Entries  map[string]string
 	Imported bool
+}
+
+// upgrade turns single values into entries. Multi-line values were documents, not passwords.
+func (o oldContents) upgrade() contents {
+	state := contents{Entries: make(map[string]Entry, len(o.Entries)), Imported: o.Imported}
+	for name, value := range o.Entries {
+		if strings.ContainsAny(value, "\r\n") {
+			state.Entries[name] = Entry{Notes: value}
+		} else {
+			state.Entries[name] = Entry{Password: value}
+		}
+	}
+	return state
 }
 
 func (v *Vault) read() ([]byte, error) {
@@ -95,7 +133,7 @@ func (v *Vault) read() ([]byte, error) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	if len(data) > maxFile {
-		return nil, errors.New("bóveda demasiado grande")
+		return nil, errors.New("the vault file is too large")
 	}
 	return data, err
 }
@@ -106,7 +144,7 @@ func decrypt(data, key []byte, start int) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) < start+nonceSize+gcm.Overhead() {
-		return nil, errors.New("bóveda incompleta")
+		return nil, errors.New("the vault file is incomplete")
 	}
 	return gcm.Open(nil, data[start:start+nonceSize], data[start+nonceSize:], data[:start])
 }
@@ -125,10 +163,10 @@ func (v *Vault) setupData() (data []byte, setup bool, err error) {
 	switch {
 	case bytes.HasPrefix(data, []byte(localHeader)):
 		return data, true, nil
-	case bytes.HasPrefix(data, []byte(header)), bytes.HasPrefix(data, []byte(legacyHeader)):
+	case bytes.HasPrefix(data, []byte(header)), bytes.HasPrefix(data, []byte(pbkdf2Header)), bytes.HasPrefix(data, []byte(legacyHeader)):
 		return data, false, nil
 	default:
-		return nil, false, errors.New("formato de bóveda desconocido")
+		return nil, false, errors.New("unknown vault format")
 	}
 }
 
@@ -141,26 +179,22 @@ func ValidPassphrase(passphrase string) bool {
 	return utf8.RuneCountInString(strings.TrimSpace(passphrase)) >= MinPassphrase
 }
 
-func deriveKey(passphrase string, salt []byte) ([]byte, error) {
-	return pbkdf2.Key(sha256.New, passphrase, salt, rounds, 32)
+func deriveKey(passphrase string, salt []byte) []byte {
+	return argon2.IDKey([]byte(passphrase), salt, argonTime, argonMemory, argonThreads, 32)
 }
 
-func newKey(passphrase string) (salt, key []byte, err error) {
+func newKey(passphrase string) (salt, key []byte) {
 	salt = make([]byte, saltSize)
 	rand.Read(salt)
-	key, err = deriveKey(passphrase, salt)
-	return salt, key, err
+	return salt, deriveKey(passphrase, salt)
 }
 
 // Verify reports whether passphrase is the one protecting the unlocked vault.
 func (v *Vault) Verify(passphrase string) (bool, error) {
 	if v.entries == nil {
-		return false, errors.New("bóveda bloqueada")
+		return false, errLocked
 	}
-	key, err := deriveKey(passphrase, v.salt)
-	if err != nil {
-		return false, err
-	}
+	key := deriveKey(passphrase, v.salt)
 	defer clear(key)
 	return subtle.ConstantTimeCompare(key, v.key) == 1, nil
 }
@@ -168,15 +202,12 @@ func (v *Vault) Verify(passphrase string) (bool, error) {
 // ChangePassphrase re-encrypts the unlocked vault with a new salt and key.
 func (v *Vault) ChangePassphrase(passphrase string) error {
 	if v.entries == nil {
-		return errors.New("bóveda bloqueada")
+		return errLocked
 	}
 	if !ValidPassphrase(passphrase) {
 		return errPassphrase
 	}
-	salt, key, err := newKey(passphrase)
-	if err != nil {
-		return err
-	}
+	salt, key := newKey(passphrase)
 	oldSalt, oldKey := v.salt, v.key
 	v.salt, v.key = salt, key
 	if err := v.save(); err != nil {
@@ -197,9 +228,9 @@ func (v *Vault) Setup(passphrase string) error {
 		return err
 	}
 	if !setup {
-		return errors.New("ya hay una frase maestra configurada")
+		return errors.New("a master passphrase is already set")
 	}
-	state := contents{Entries: map[string]string{}}
+	state := contents{Entries: map[string]Entry{}}
 	if data != nil {
 		key, err := os.ReadFile(filepath.Join(filepath.Dir(v.path), "vault.key"))
 		if err != nil {
@@ -207,21 +238,20 @@ func (v *Vault) Setup(passphrase string) error {
 		}
 		defer clear(key)
 		if len(key) != 32 {
-			return errors.New("llave local inválida")
+			return errors.New("invalid local key")
 		}
 		plain, err := decrypt(data, key, len(localHeader))
 		if err != nil {
 			return err
 		}
 		defer clear(plain)
-		if json.Unmarshal(plain, &state) != nil || state.Entries == nil {
-			return errors.New("bóveda dañada")
+		var old oldContents
+		if json.Unmarshal(plain, &old) != nil || old.Entries == nil {
+			return errors.New("damaged vault")
 		}
+		state = old.upgrade()
 	}
-	salt, key, err := newKey(passphrase)
-	if err != nil {
-		return err
-	}
+	salt, key := newKey(passphrase)
 	v.salt, v.key, v.entries, v.imported = salt, key, state.Entries, state.Imported
 	if err = v.save(); err != nil {
 		v.Lock()
@@ -235,15 +265,22 @@ func (v *Vault) Unlock(passphrase string) error {
 	if err != nil {
 		return err
 	}
-	legacy := bytes.HasPrefix(data, []byte(legacyHeader))
 	start := len(header) + saltSize
-	if (!legacy && !bytes.HasPrefix(data, []byte(header))) || len(data) < start {
+	if len(data) < start {
 		return ErrUnlock
 	}
-	salt := data[len(header):start]
-	key, err := deriveKey(passphrase, salt)
-	if err != nil {
-		return err
+	version := string(data[:len(header)])
+	salt := bytes.Clone(data[len(header):start])
+	var key []byte
+	switch version {
+	case header:
+		key = deriveKey(passphrase, salt)
+	case pbkdf2Header, legacyHeader:
+		if key, err = pbkdf2.Key(sha256.New, passphrase, salt, rounds, 32); err != nil {
+			return err
+		}
+	default:
+		return ErrUnlock
 	}
 	plain, err := decrypt(data, key, start)
 	if err != nil {
@@ -252,32 +289,61 @@ func (v *Vault) Unlock(passphrase string) error {
 	}
 	defer clear(plain)
 	var state contents
-	if legacy {
-		err = json.Unmarshal(plain, &state.Entries)
-	} else {
+	if version == header {
 		err = json.Unmarshal(plain, &state)
+	} else {
+		var old oldContents
+		if version == legacyHeader {
+			err = json.Unmarshal(plain, &old.Entries)
+		} else {
+			err = json.Unmarshal(plain, &old)
+		}
+		if old.Entries != nil {
+			state = old.upgrade()
+		}
 	}
 	if err != nil || state.Entries == nil {
 		clear(key)
 		return ErrUnlock
 	}
-	v.salt, v.key, v.entries, v.imported = bytes.Clone(salt), key, state.Entries, state.Imported
-	if legacy {
-		err = v.save()
-		if err != nil {
+	if version != header {
+		clear(key)
+		salt, key = newKey(passphrase)
+	}
+	v.salt, v.key, v.entries, v.imported = salt, key, state.Entries, state.Imported
+	if version != header {
+		if err = v.save(); err != nil {
 			v.Lock()
 		}
 	}
 	return err
 }
 
-// ImportDocument saves the full UTF-8 document and the completion flag together.
+// change applies edit to a copy of the entries and keeps it only if it is saved.
+func (v *Vault) change(edit func(entries map[string]Entry) error) error {
+	if v.entries == nil {
+		return errLocked
+	}
+	old := v.entries
+	updated := maps.Clone(old)
+	if err := edit(updated); err != nil {
+		return err
+	}
+	v.entries = updated
+	if err := v.save(); err != nil {
+		v.entries = old
+		return err
+	}
+	return nil
+}
+
+// ImportDocument saves the full UTF-8 document as notes, and the completion flag together.
 func (v *Vault) ImportDocument(paths ...string) error {
 	if v.imported {
 		return nil
 	}
 	if v.entries == nil {
-		return errors.New("abre la bóveda antes de importar")
+		return errors.New("unlock the vault before importing")
 	}
 	for _, path := range paths {
 		f, err := os.Open(path)
@@ -294,71 +360,66 @@ func (v *Vault) ImportDocument(paths ...string) error {
 		}
 		defer clear(data)
 		if len(data) > maxFile || !utf8.Valid(data) {
-			return errors.New("documento demasiado grande o con codificación no admitida")
-		}
-		const base = "Datos personales"
-		name := base
-		for n := 2; ; n++ {
-			if _, ok := v.entries[name]; !ok {
-				break
-			}
-			name = fmt.Sprintf("%s (%d)", base, n)
+			return errors.New("the document is too large or not valid UTF-8")
 		}
 		v.imported = true
-		v.entries[name] = string(data)
-		if err = v.save(); err != nil {
+		err = v.change(func(entries map[string]Entry) error {
+			entries[freeName(entries, "Personal data")] = Entry{Notes: string(data)}
+			return nil
+		})
+		if err != nil {
 			v.imported = false
-			delete(v.entries, name)
 		}
 		return err
 	}
 	return nil
 }
 
-func (v *Vault) Names() []string {
-	names := make([]string, 0, len(v.entries))
-	for k := range v.entries {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	return names
-}
-func (v *Vault) Get(k string) (string, bool) { s, ok := v.entries[k]; return s, ok }
-
-func (v *Vault) Put(k, s string) error {
-	if v.entries == nil {
-		return errors.New("bóveda bloqueada")
-	}
-	if strings.TrimSpace(k) == "" || strings.IndexFunc(k, unicode.IsControl) >= 0 || s == "" {
-		return errors.New("escribe una clave válida y una contraseña")
-	}
-	old, exists := v.entries[k]
-	v.entries[k] = s
-	if err := v.save(); err != nil {
-		if exists {
-			v.entries[k] = old
-		} else {
-			delete(v.entries, k)
+// freeName adds a numeric suffix when base is taken.
+func freeName(entries map[string]Entry, base string) string {
+	name := base
+	for n := 2; ; n++ {
+		if _, taken := entries[name]; !taken {
+			return name
 		}
-		return err
+		name = fmt.Sprintf("%s (%d)", base, n)
 	}
-	return nil
+}
+
+func (v *Vault) Get(name string) (Entry, bool) { e, ok := v.entries[name]; return e, ok }
+
+// Put stores an entry in a single write. old is the name being edited, or empty
+// for a new entry; another entry is never overwritten.
+func (v *Vault) Put(old, name string, e Entry) error {
+	return v.change(func(entries map[string]Entry) error {
+		if strings.TrimSpace(name) == "" || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return errors.New("enter a valid name")
+		}
+		if e == (Entry{}) {
+			return errors.New("fill in at least one field besides the name")
+		}
+		if _, taken := entries[name]; taken && name != old {
+			return errors.New("an entry with that name already exists")
+		}
+		if old != "" {
+			if _, ok := entries[old]; !ok {
+				return errors.New("that entry does not exist")
+			}
+			delete(entries, old)
+		}
+		entries[name] = e
+		return nil
+	})
 }
 
 func (v *Vault) Delete(name string) error {
-	if v.entries == nil {
-		return errors.New("bóveda bloqueada")
-	}
-	value, ok := v.entries[name]
-	if !ok {
-		return errors.New("esa clave no existe")
-	}
-	delete(v.entries, name)
-	if err := v.save(); err != nil {
-		v.entries[name] = value
-		return err
-	}
-	return nil
+	return v.change(func(entries map[string]Entry) error {
+		if _, ok := entries[name]; !ok {
+			return errors.New("that entry does not exist")
+		}
+		delete(entries, name)
+		return nil
+	})
 }
 
 func (v *Vault) save() error {
@@ -376,7 +437,7 @@ func (v *Vault) save() error {
 	rand.Read(nonce)
 	data := append(append([]byte{}, prefix...), nonce...)
 	if len(data)+len(plain)+gcm.Overhead() > maxFile {
-		return errors.New("la bóveda excede los 16 MiB")
+		return errors.New("the vault exceeds 16 MiB")
 	}
 	data = gcm.Seal(data, nonce, plain, prefix)
 	f, err := os.CreateTemp(filepath.Dir(v.path), ".vault-*")

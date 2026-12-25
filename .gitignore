@@ -1,10 +1,10 @@
-# Ejecutables y resultados de pruebas
+# Binaries and test output
 /pass
-/boveda
+/termvault
 *.test
 /coverage.out
 
-# Archivos locales de la bóveda y documentos de importación
+# Local vault files and import documents
 vault.bin
 vault.key
 session.lock
