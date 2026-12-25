@@ -2,7 +2,7 @@
 
 TermVault is a local password manager for the Linux terminal, written in Go with tcell. Unlock the vault with your master passphrase and use the keyboard to create, view, edit, and delete entries. Each entry can hold a username, password, URL, and notes. Passwords and notes stay hidden until you choose to show them.
 
-https://github.com/user-attachments/assets/3202538f-3ea5-46d2-9bf3-8f20cf4bc6f6
+https://github.com/user-attachments/assets/f2174249-28d2-4b6e-9b6b-aa133685a64c
 
 ## Getting started
 
